@@ -3,15 +3,13 @@ extends UIPanel
 ## Menu pause : reprendre, sauvegarder, charger, options graphiques/audio, quitter.
 
 signal quit_to_title_requested
-signal invite_requested
-signal join_requested
 
 var _options_box: VBoxContainer
 var _quality: OptionButton
 var _save_btn: Button
 var _load_btn: Button
-var _invite_btn: Button
-var _join_btn: Button
+var _lobby_info: Label
+var _copy_btn: Button
 var _title_btn: Button
 
 
@@ -33,12 +31,16 @@ func _ready() -> void:
 		close()
 		SaveManager.load_latest())
 	root.add_child(_load_btn)
-	_invite_btn = UIStyle.button("Inviter des joueurs", 300)
-	_invite_btn.pressed.connect(func(): invite_requested.emit())
-	root.add_child(_invite_btn)
-	_join_btn = UIStyle.button("Rejoindre une partie", 300)
-	_join_btn.pressed.connect(func(): join_requested.emit())
-	root.add_child(_join_btn)
+	# Lobby en cours (hôte ou client) : nom, joueurs, adresse à partager, état du réseau
+	_lobby_info = UIStyle.label("", 14, Color(0.8, 0.9, 0.7))
+	_lobby_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lobby_info.custom_minimum_size.x = 440
+	root.add_child(_lobby_info)
+	_copy_btn = UIStyle.button("Copier l'adresse du lobby", 300)
+	_copy_btn.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(NetManager.share_address())
+		EventBus.notify.emit("Adresse copiée : envoyez-la à vos amis (Connexion directe).", 3.0))
+	root.add_child(_copy_btn)
 	var opt := UIStyle.button("Options", 300)
 	opt.pressed.connect(func(): _options_box.visible = not _options_box.visible)
 	root.add_child(opt)
@@ -54,9 +56,15 @@ func _ready() -> void:
 		quit_to_title_requested.emit())
 	root.add_child(_title_btn)
 	var quit := UIStyle.button("Quitter le jeu", 300)
-	quit.pressed.connect(func(): get_tree().quit())
+	quit.pressed.connect(func(): NetManager.quit_game())
 	root.add_child(quit)
 	_refresh_online_buttons()
+	NetManager.players_changed.connect(func() -> void:
+		if is_open:
+			_refresh_online_buttons())
+	NetManager.net_status_changed.connect(func() -> void:
+		if is_open:
+			_refresh_online_buttons())
 
 
 func _on_open() -> void:
@@ -68,13 +76,20 @@ func _refresh_online_buttons() -> void:
 	var online := NetManager.is_online()
 	_save_btn.disabled = online
 	_load_btn.disabled = online
-	if NetManager.is_host():
-		_invite_btn.text = "Session ouverte : %s  (%d)" % [String(NetManager.lobby.get("name", "")), NetManager.player_count()]
-	else:
-		_invite_btn.text = "Inviter des joueurs"
-	_invite_btn.disabled = NetManager.is_client()
-	_join_btn.disabled = online
-	_join_btn.tooltip_text = "Quittez d'abord la session en cours." if online else ""
+	_lobby_info.visible = online
+	_copy_btn.visible = false
+	if online:
+		var l: Dictionary = NetManager.lobby
+		var text := "Lobby « %s » : %d / %d joueurs" % [String(l.get("name", "")), NetManager.player_count(), int(l.get("max_players", 0))]
+		if NetManager.is_host():
+			var addr := NetManager.share_address()
+			if addr != "":
+				text += "\nAdresse à partager : %s" % addr
+			_copy_btn.visible = addr != ""
+			var st := NetManager.net_status()
+			if st != "":
+				text += "\n" + st
+		_lobby_info.text = text
 	_title_btn.text = "Quitter le lobby" if online else "Quitter vers le menu principal"
 
 

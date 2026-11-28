@@ -10,7 +10,6 @@ extends Node
 const PROTOCOL_VERSION := 1
 const GAME_VERSION := "1.0"
 const DEFAULT_PORT := 24565
-const DEFAULT_MASTER_URL := "http://127.0.0.1:8787"
 const MAX_NAME := 20
 const STATE_HZ := 15.0
 const NPC_HZ := 10.0
@@ -24,21 +23,20 @@ signal join_result(ok: bool, reason: String, data: Dictionary)
 signal lobby_closed(reason: String)
 signal players_changed
 signal chat_message(sender: String, text: String, system: bool)
-signal upnp_status(ok: bool, text: String)
-signal master_status(ok: bool, text: String)
+signal net_status_changed
 
 var mode := Mode.OFFLINE
 var lobby: Dictionary = {}
 var local_name := "Joueur"
 var local_kind := "Knight"
-var master_url := DEFAULT_MASTER_URL
 var players: Dictionary = {}          # id -> {"name", "kind", "ready", "ping"}
 var remote: Dictionary = {}           # id -> RemotePlayer
 var joined := false                   # client : bienvenue reçue
 var world_ready := false              # le monde local est construit et en jeu
-var upnp_external_ip := ""
-var upnp_status_text := ""            # dernier message UPnP (affiché dans le menu « Inviter »)
-var master_status_text := ""          # dernier message du serveur maître (idem)
+## Listes de lobbys et ouverture du port (voir scripts/net/*.gd) :
+var directory := LobbyDirectory.new()   # réseau local (broadcast UDP)
+var board: LobbyBoard                   # Internet (tableau d'affichage de type ntfy)
+var nat: NatHelper                      # UPnP + IP publique + IP locale
 
 var _peer: ENetMultiplayerPeer
 var _password := ""
@@ -52,11 +50,8 @@ var _npc_t := 0.0
 var _world_t := 0.0
 var _ping_t := 0.0
 var _npcs: Dictionary = {}            # hash(npc_id) -> Npc hostile
-var _lobby_client: LobbyClient     # ancien annuaire HTTP (menu principal uniquement, plus utilisé par Inviter / Rejoindre)
-var _lan: LanDiscovery
-var _upnp: UPNP
-var _upnp_port := 0
-var _status_queue: Array[String] = []   # messages d'état (UPnP, serveur maître) en attente de l'affichage en jeu
+var _game_port := DEFAULT_PORT
+var _status_queue: Array[String] = []   # messages d'état (UPnP) en attente de l'affichage en jeu
 
 
 func _ready() -> void:
@@ -66,18 +61,42 @@ func _ready() -> void:
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
-	_lobby_client = LobbyClient.new()
-	_lobby_client.name = "LobbyClient"
-	add_child(_lobby_client)
-	_lan = LanDiscovery.new()
-	_lan.name = "LanDiscovery"
-	add_child(_lan)
-	_lobby_client.registered.connect(func(ok: bool, err: String) -> void:
-		var t := "Session publiée dans la liste des sessions." if ok else "Publication impossible : " + err
-		master_status_text = t
-		master_status.emit(ok, t)
-		_post_status(t))
+	get_tree().auto_accept_quit = false     # voir _notification : on prévient la liste Internet avant de fermer
+	board = LobbyBoard.new()
+	board.name = "LobbyBoard"
+	add_child(board)
+	nat = NatHelper.new()
+	nat.name = "NatHelper"
+	add_child(nat)
+	# le lobby est (re)publié sur Internet dès que l'adresse publique est connue, puis quand l'UPnP a fini
+	nat.ip_found.connect(func() -> void:
+		net_status_changed.emit()
+		if is_host():
+			_advertise())
+	nat.finished.connect(func(_ok: bool) -> void:
+		net_status_changed.emit()
+		if is_host():
+			_post_status(nat.message)
+			_advertise())
+	players_changed.connect(func() -> void:
+		if is_host():
+			_advertise())
 	load_config()
+
+
+## Fermer la fenêtre n'appelait jamais close() : le lobby restait sur la liste Internet jusqu'à péremption.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		quit_game()
+
+
+## Quitte le jeu en retirant d'abord le lobby de la liste Internet.
+func quit_game() -> void:
+	if is_host() and board.is_posting():
+		board.close()
+		await get_tree().create_timer(1.0).timeout    # laisse partir le message « closed »
+	nat.stop()
+	get_tree().quit()
 
 
 # ------------------------------------------------------------------ état
@@ -98,32 +117,40 @@ func my_id() -> int:
 	return multiplayer.get_unique_id() if is_online() else 1
 
 
-func lobby_client() -> LobbyClient:
-	return _lobby_client
-
-
-func lan() -> LanDiscovery:
-	return _lan
-
-
-## Contenu de l'annonce LAN d'une session publique.
-func _lan_info() -> Dictionary:
-	return {
-		"g": "medieval", "v": GAME_VERSION, "name": lobby.get("name", ""), "host": local_name,
-		"players": players.size(), "max": int(lobby.get("max_players", 8)), "pwd": bool(lobby.get("password", false)),
-		"port": int(lobby.get("port", DEFAULT_PORT)),
-	}
-
-
 func player_count() -> int:
 	return players.size()
 
 
-## Adresse « ip:port » à donner aux amis (hôte), "" si l'IP publique n'est pas connue (UPnP indisponible).
+## Message en clair sur l'état du réseau de l'hôte (UPnP, adresse publique) et de la liste Internet.
+func net_status() -> String:
+	var lines: Array[String] = []
+	if nat.message != "":
+		lines.append(nat.message)
+	if board.status != "":
+		lines.append(board.status)
+	return "\n".join(lines)
+
+
+## Adresse « ip:port » à donner aux amis (hôte), "" si l'IP publique n'est pas connue.
 func share_address() -> String:
-	if not is_host() or upnp_external_ip == "":
+	if not is_host() or nat.public_ip == "":
 		return ""
-	return "%s:%d" % [upnp_external_ip, int(lobby.get("port", DEFAULT_PORT))]
+	return "%s:%d" % [nat.public_ip, _game_port]
+
+
+## Tous les lobbys visibles : réseau local + Internet (sans doublon : un lobby du LAN est aussi sur le tableau).
+func all_lobbies() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var lan_keys := {}
+	for l in directory.lobbies:
+		out.append(l)
+		lan_keys["%s:%d" % [l["address"], l["port"]]] = true
+	for l in board.lobbies:
+		# même lobby déjà vu sur le LAN (adresse LAN ou publique + même port) : on garde l'entrée LAN
+		if lan_keys.has("%s:%d" % [l.get("lan", ""), l["port"]]) or lan_keys.has("%s:%d" % [l["address"], l["port"]]):
+			continue
+		out.append(l)
+	return out
 
 
 func load_config() -> void:
@@ -132,14 +159,12 @@ func load_config() -> void:
 		return
 	local_name = String(cfg.get_value("online", "name", local_name))
 	local_kind = String(cfg.get_value("online", "kind", local_kind))
-	master_url = String(cfg.get_value("online", "master_url", master_url))
 
 
 func save_config() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("online", "name", local_name)
 	cfg.set_value("online", "kind", local_kind)
-	cfg.set_value("online", "master_url", master_url)
 	cfg.save(CONFIG_PATH)
 
 
@@ -154,13 +179,18 @@ static func sanitize_name(raw: String) -> String:
 
 # ------------------------------------------------------------------ héberger / rejoindre / fermer
 
-## opts : name, max_players, port, password, seed, public (bool), master_url, host_name, host_kind
+## opts : name, max_players, port, password, seed, host_name, host_kind
+## Un lobby avec mot de passe est listé avec un cadenas (le mot de passe n'est jamais publié).
 func host_lobby(opts: Dictionary) -> Error:
 	close()
 	var port := int(opts.get("port", DEFAULT_PORT))
 	var max_players := clampi(int(opts.get("max_players", 8)), 2, 16)
 	_peer = ENetMultiplayerPeer.new()
 	var err := _peer.create_server(port, max_players - 1)
+	while err != OK and port < int(opts.get("port", DEFAULT_PORT)) + 20:    # port occupé (2 jeux sur un PC) : suivant
+		port += 1
+		_peer = ENetMultiplayerPeer.new()
+		err = _peer.create_server(port, max_players - 1)
 	if err != OK:
 		_peer = null
 		return err
@@ -169,29 +199,38 @@ func host_lobby(opts: Dictionary) -> Error:
 	_password = String(opts.get("password", ""))
 	local_name = sanitize_name(String(opts.get("host_name", local_name)))
 	local_kind = String(opts.get("host_kind", local_kind))
+	_game_port = port
 	lobby = {
-		"name": String(opts.get("name", "Lobby de %s" % local_name)).substr(0, 40),
+		"name": String(opts.get("name", "Lobby de %s" % local_name)).strip_edges().substr(0, 40),
 		"max_players": max_players, "seed": int(opts.get("seed", 20260)), "port": port,
-		"password": _password != "", "public": bool(opts.get("public", true)),
+		"password": _password != "",
 	}
+	if String(lobby["name"]) == "":
+		lobby["name"] = "Lobby de %s" % local_name
 	players = {1: {"name": local_name, "kind": local_kind, "ready": false, "ping": 0}}
 	joined = true
 	world_ready = false
-	upnp_status_text = ""
-	master_status_text = ""
-	_start_upnp(port)
-	if bool(lobby["public"]):
-		# Publique = annoncée sur le réseau local, sans serveur. Hors LAN : on rejoint par adresse ip:port.
-		_lan.start_announce(Callable(self, "_lan_info"))
-		master_status_text = "Session visible dans la liste « Rejoindre » des joueurs du même réseau local."
-		if bool(opts.get("use_master", false)):      # annuaire HTTP facultatif (non utilisé par le menu pause)
-			master_url = LobbyClient.normalize_url(String(opts.get("master_url", master_url)))
-			_lobby_client.register(master_url, {
-				"name": lobby["name"], "host_name": local_name, "port": port, "players": 1,
-				"max_players": max_players, "version": GAME_VERSION, "password": lobby["password"], "seed": lobby["seed"],
-			}, func() -> int: return players.size())
+	if bool(opts.get("lan_only", false)):
+		nat.message = ""
+	else:
+		nat.open(port)           # UPnP + IP publique ; la publication sur Internet suit (signaux ip_found / finished)
+	_advertise()                 # réseau local tout de suite
 	save_config()
 	return OK
+
+
+## Publie (ou met à jour) le lobby : broadcast LAN, puis tableau Internet dès que l'IP publique est connue.
+func _advertise() -> void:
+	if not is_host():
+		return
+	var info := {"name": lobby["name"], "private": bool(lobby["password"]), "host": local_name,
+		"players": players.size(), "max": int(lobby["max_players"]), "port": _game_port, "version": GAME_VERSION}
+	directory.advertise(info)
+	if nat.public_ip != "":
+		var net_info := info.duplicate()
+		net_info["address"] = nat.public_ip
+		net_info["lan"] = nat.lan_ip   # ceux du MÊME routeur ne peuvent pas utiliser l'adresse publique : ils prennent celle-ci
+		board.post(net_info)
 
 
 ## Rejoint un lobby ; le résultat arrive par le signal join_result.
@@ -219,9 +258,9 @@ func join(address: String, port: int, password: String, player_name: String, kin
 func close() -> void:
 	if mode == Mode.OFFLINE and _peer == null:
 		return
-	_lobby_client.unregister()
-	_lan.stop_announce()
-	_stop_upnp()
+	directory.stop_advertising()
+	board.close()
+	nat.stop()
 	for id in remote.keys():
 		_remove_avatar(id)
 	remote.clear()
@@ -263,44 +302,6 @@ func _post_status(text: String) -> void:
 		_status_queue.append(text)
 
 
-# ------------------------------------------------------------------ UPnP (ouverture automatique du port)
-
-func _start_upnp(port: int) -> void:
-	_upnp_port = port
-	upnp_external_ip = ""
-	WorkerThreadPool.add_task(func() -> void:
-		var u := UPNP.new()
-		var res := u.discover(2000, 2, "InternetGatewayDevice")
-		if res != UPNP.UPNP_RESULT_SUCCESS or u.get_gateway() == null or not u.get_gateway().is_valid_gateway():
-			call_deferred("_upnp_done", null, false, "UPnP indisponible : redirigez le port UDP %d sur votre routeur." % port)
-			return
-		var m := u.add_port_mapping(port, port, "Open World Medieval", "UDP", 7200)
-		if m != UPNP.UPNP_RESULT_SUCCESS:
-			call_deferred("_upnp_done", null, false, "UPnP refusé par le routeur (code %d) : redirigez le port UDP %d à la main." % [m, port])
-			return
-		call_deferred("_upnp_done", u, true, "Port UDP %d ouvert automatiquement (UPnP). IP publique : %s" % [port, u.query_external_address()]))
-
-
-func _upnp_done(u: UPNP, ok: bool, text: String) -> void:
-	if mode != Mode.HOST:
-		if ok and u != null and _upnp_port > 0:
-			u.delete_port_mapping(_upnp_port, "UDP")
-		return
-	_upnp = u
-	if ok and u != null:
-		upnp_external_ip = u.query_external_address()
-	upnp_status_text = text
-	upnp_status.emit(ok, text)
-	_post_status(text)
-
-
-func _stop_upnp() -> void:
-	if _upnp != null and _upnp_port > 0:
-		_upnp.delete_port_mapping(_upnp_port, "UDP")
-	_upnp = null
-	_upnp_port = 0
-
-
 # ------------------------------------------------------------------ signaux de connexion
 
 func _on_peer_connected(id: int) -> void:
@@ -330,7 +331,7 @@ func _on_connection_failed() -> void:
 	var cb := mode == Mode.CLIENT
 	close()
 	if cb:
-		join_result.emit(false, "Impossible de joindre le serveur (adresse, port UDP ou pare-feu ?).", {})
+		join_result.emit(false, "Impossible de joindre l'hôte (adresse, port UDP ou pare-feu ?).", {"unreachable": true})
 
 
 func _on_server_disconnected() -> void:
@@ -506,13 +507,14 @@ func remote_targets() -> Array:
 # ------------------------------------------------------------------ boucle
 
 func _process(delta: float) -> void:
+	directory.poll(delta)        # annonces / écoute du réseau local (aussi hors ligne : liste de lobbys)
 	if not is_online():
 		return
 	if is_client() and not joined:
 		_join_timeout -= delta
 		if _join_timeout <= 0.0:
 			close()
-			join_result.emit(false, "Délai dépassé : le serveur ne répond pas.", {})
+			join_result.emit(false, "Délai dépassé : l'hôte ne répond pas.", {"unreachable": true})
 			return
 	if is_host():
 		for id in _pending_hello.keys():

@@ -1,5 +1,6 @@
 extends Node
-# usage: -- host <port> <password> <max> | client <name> <port> <password> [master]
+# usage: -- host <port> <password> <max> | client <name> <port> <password>
+# Teste aussi la liste LAN (LobbyDirectory) : l'hôte annonce, le client l'écoute (UDP broadcast + loopback).
 var role := ""
 func _ready() -> void:
 	var a := OS.get_cmdline_user_args()
@@ -10,7 +11,7 @@ func _ready() -> void:
 	else: await _client(a)
 	get_tree().quit()
 func _host(a: Array) -> void:
-	var err := NetManager.host_lobby({"name": "Lobby test", "port": int(a[1]), "password": a[2], "max_players": int(a[3]), "seed": 424242, "public": true, "master_url": "http://127.0.0.1:8787", "host_name": "Hote", "host_kind": "Knight"})
+	var err := NetManager.host_lobby({"name": "Lobby test", "port": int(a[1]), "password": a[2], "max_players": int(a[3]), "seed": 424242, "lan_only": true, "host_name": "Hote", "host_kind": "Knight"})
 	print("N[host] host_lobby err=", err)
 	NetManager.notify_world_ready()
 	await get_tree().create_timer(6.0).timeout
@@ -31,9 +32,10 @@ func _client(a: Array) -> void:
 	await get_tree().create_timer(2.0).timeout
 	NetManager.send_chat("salut de " + nm)
 	await get_tree().create_timer(5.0).timeout
-	var lc := NetManager.lobby_client()
-	lc.fetch_list("127.0.0.1:8787")
-	var lr: Array = await lc.list_received
-	print("N[%s] master list ok=%s count=%d %s" % [nm, lr[0], lr[1].size(), str(lr[1].map(func(l): return l["name"] + " " + str(l["players"]) + "/" + str(l["max_players"])))])
+	var lerr := NetManager.directory.listen()
+	await get_tree().create_timer(2.5).timeout
+	var lobbies := NetManager.all_lobbies()
+	print("N[%s] LAN listen err=%s count=%d %s" % [nm, lerr, lobbies.size(), str(lobbies.map(func(l): return "%s %d/%d lock=%s src=%s" % [l["name"], l["players"], l["max"], l["private"], l["source"]]))])
+	NetManager.directory.stop_listening()
 	await get_tree().create_timer(4.0).timeout
 	NetManager.close()

@@ -117,27 +117,20 @@ Ces chiffres ne remplacent pas un test sur une vraie petite machine : utilise F3
 - Récompenses d'exploration à 3, 6, 10, 15 et 19 lieux découverts (or).
 - Code : `poi_builder.gd` (construction), `poi_object.gd` (interactions), dialogues du voyageur dans `dialogue_db.gd`, rosters dans `npc_db.gd`. Le cache du terrain est invalidé (`CACHE_VERSION` = 2).
 
-## Jeu en ligne (ajout)
-Menu principal -> **Jouer en ligne** : liste des lobbys, création d'un lobby (le PC du créateur est le serveur), connexion directe par IP, aide réseau.
-- **Architecture** : ENet/UDP, hôte = pair 1 (il joue aussi). Monde déterministe : tout le monde génère le même monde depuis la graine de l'hôte. Réseau : `scripts/net/net_manager.gd` (autoload `NetManager`, toutes les RPC), `remote_player.gd` (avatars), `lobby_client.gd` (annuaire HTTP).
-- **Partagé** : positions/animations des joueurs (15 Hz, interpolées), personnage choisi, cheval des autres joueurs, heure et météo (autorité de l'hôte), PNJ hostiles (bandits : simulés par l'hôte, « marionnettes » chez les clients ; les coups des clients sont envoyés à l'hôte, qui renvoie la mort et les récompenses au tueur), chat (T / Entrée), liste des joueurs avec ping.
-- **Local à chaque joueur** : inventaire, quêtes, coffres, portes, boutiques, villageois (suivent le même emploi du temps). La **sauvegarde est désactivée en ligne**.
+## Multijoueur (LAN + Internet, sans Steam)
+Menu principal -> **Multijoueur** : un écran unique avec la **liste des lobbys ouverts** (à gauche) et la **création d'un lobby** (à droite). Personne ne tape d'adresse IP ; une petite zone « connexion directe » (`ip:port`) reste disponible pour un VPN ou un ami non listé.
+- **Créer** : nom, mot de passe facultatif (cadenas dans la liste ; seul l'indicateur est publié, jamais le mot de passe), joueurs max, graine du monde, port UDP. Le PC du créateur est l'hôte (il joue aussi).
+- **Rejoindre** : double-clic sur un lobby (ou « Rejoindre »). La liste fusionne deux sources :
+  - **LAN** : diffusion UDP (`scripts/net/lobby_directory.gd`, port 24566) ;
+  - **Internet** : tableau d'affichage gratuit de type ntfy (`scripts/net/lobby_board.gd`, `board_url` / `board_topic`). L'hôte publie un petit JSON (nom, joueurs, IP publique:port), les navigateurs le lisent. **Changez `board_topic`** dans `lobby_board.gd` pour une chaîne unique à votre jeu (quiconque connaît le topic peut lire/écrire la liste). Aucun serveur à héberger.
+- **Réseau domestique** (`scripts/net/nat_helper.gd`) : à l'ouverture d'un lobby, le jeu demande l'UPnP au routeur (port UDP 24565 par défaut, bail renouvelé), trouve l'IP publique et l'IP locale. Sans UPnP, redirigez le port UDP vers le PC de l'hôte. Les joueurs derrière le **même routeur** que l'hôte sont basculés automatiquement sur son adresse locale. Derrière un CGNAT, l'hôte n'est pas joignable depuis Internet (VPN : ZeroTier, Tailscale...). L'état (UPnP, adresse à partager) est affiché dans le menu pause (Échap), avec un bouton « Copier l'adresse du lobby ».
+- **Architecture du jeu** : ENet/UDP, hôte = pair 1. Monde déterministe : tout le monde génère le même monde depuis la graine de l'hôte. `scripts/net/net_manager.gd` (autoload `NetManager`, toutes les RPC, annonces LAN/Internet via `directory`, `board`, `nat`), `remote_player.gd` (avatars). UI : `scripts/ui/lobby_browser.gd`.
+- **Partagé** : positions/animations des joueurs (15 Hz, interpolées), personnage choisi, cheval des autres joueurs, heure et météo (autorité de l'hôte), PNJ hostiles (bandits : simulés par l'hôte, « marionnettes » chez les clients ; coups validés par l'hôte), chat (T / Entrée), liste des joueurs avec ping.
+- **Local à chaque joueur** : inventaire, quêtes, coffres, portes, boutiques, villageois. La **sauvegarde est désactivée en ligne**.
 - **Sécurité de base** : version/protocole/mot de passe/capacité vérifiés à la connexion, éjection si pas de « hello » sous 6 s, anti-spam du chat, coups de PNJ validés (distance, cadence, plafond de dégâts), pseudos assainis.
-- **Serveur maître** : voir `server/README.md` (`python3 server/master_server.py`). Il faut en héberger un seul, public ; l'URL se saisit dans le menu.
-- **Réseau domestique** : le port UDP du lobby (24565) doit être joignable ; le jeu tente l'UPnP, sinon redirection de port manuelle ou VPN.
-- Pas de relais : un hôte derrière un CGNAT sans UPnP ne peut pas être joint depuis Internet (utiliser un VPN).
-- Test sans interface : `tools/net_test.tscn` (hôte + clients, mot de passe, chat, serveur maître).
-
-### Inviter / Rejoindre depuis le menu pause (ajout)
-Aucun serveur tiers ni Python : l'hôte est le PC du joueur qui invite (Godot seul). En pleine partie, **Échap** -> deux boutons :
-- **Inviter des joueurs** : la partie en cours devient une session hébergée par votre PC (même monde). On choisit le **nom de la session** et la visibilité :
-  - **Publique** : annoncée par diffusion UDP (port 24566) dans la liste « Rejoindre » des joueurs du **même réseau local** ;
-  - **Privée** : hors liste, protégée par un **mot de passe**.
-  Une fois ouverte, le même bouton affiche l'état (joueurs, adresse **ip:port** avec bouton « Copier l'adresse ») et permet de **fermer** la session (la partie continue en solo).
-- **Rejoindre une partie** : onglet « Sessions du réseau local » (liste en direct) et onglet « Par adresse » (coller l'adresse reçue ; `ip:port` accepté, mot de passe si besoin). La connexion est tentée **avant** de quitter la partie solo : en cas d'échec on reste dans son monde. La progression solo est mise dans l'emplacement « auto » avant d'inviter / rejoindre.
-- **Par Internet** : sans point de rendez-vous, aucune liste ne peut traverser Internet ; l'hôte envoie son adresse `ip:port` à ses amis. Le port UDP (24565 par défaut) doit être joignable : le jeu tente l'UPnP, sinon redirection de port sur la box ou VPN (ZeroTier, Tailscale...).
-- Code : `scripts/net/lan_discovery.gd`, `scripts/ui/invite_panel.gd`, `scripts/ui/join_panel.gd`, branchement dans `pause_menu.gd`, `ui_root.gd`, `main.gd` (`_host_in_game`, `_join_from_game`). Les bandits déjà tués par l'hôte sont transmis aux joueurs qui le rejoignent.
-- Limites : ENet/UDP, hôte = pair 1, pas de relais (CGNAT sans UPnP : VPN) ; sauvegarde désactivée en ligne. Non testé dans Godot. L'ancien annuaire `server/master_server.py` n'est plus utilisé par ces boutons.
+- Fermer la fenêtre ou « Quitter le jeu » retire le lobby de la liste Internet ; un lobby non rafraîchi pendant 100 s (PC planté) disparaît tout seul.
+- Test sans interface : `tools/net_test.tscn` (hôte + clients, mot de passe, chat, liste LAN).
+- Non testé dans Godot (voir « État honnête ») : ni l'UPnP réel, ni ntfy.sh réel n'ont pu être vérifiés.
 
 ## Mode histoire : « Le Corbeau d'Aldermere » (ajout)
 15 quêtes (3 à l'origine + 12 nouvelles), des dialogues qui évoluent avec l'histoire, des objets à ramasser dans le monde, un choix moral avec deux fins.

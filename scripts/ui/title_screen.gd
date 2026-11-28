@@ -4,7 +4,7 @@ extends Control
 
 signal new_game_requested
 signal continue_requested
-signal online_requested
+signal multiplayer_requested
 
 var _message: Label
 
@@ -42,10 +42,10 @@ func _ready() -> void:
 	cont.disabled = not ok or not SaveManager.has_save()
 	cont.pressed.connect(func(): continue_requested.emit())
 	box.add_child(cont)
-	var online := UIStyle.button("Jouer en ligne", 320)
-	online.disabled = not ok
-	online.pressed.connect(func(): online_requested.emit())
-	box.add_child(online)
+	var multi := UIStyle.button("Multijoueur", 320)
+	multi.disabled = not ok
+	multi.pressed.connect(func(): multiplayer_requested.emit())
+	box.add_child(multi)
 	var quit := UIStyle.button("Quitter", 320)
 	quit.pressed.connect(func(): get_tree().quit())
 	box.add_child(quit)

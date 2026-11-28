@@ -7,10 +7,9 @@ var _world: World
 var _ui: UIRoot
 
 
-var _online_menu: OnlineMenu
+var _browser: LobbyBrowser
 var _pending_message := ""
 var _aborted := false
-var _joining := false
 
 
 func _ready() -> void:
@@ -24,103 +23,84 @@ func _show_title() -> void:
 	add_child(_title)
 	_title.new_game_requested.connect(_start_game.bind(false))
 	_title.continue_requested.connect(_start_game.bind(true))
-	_title.online_requested.connect(_open_online_menu)
+	_title.multiplayer_requested.connect(_open_lobby_browser)
 	if _pending_message != "":
 		_title.show_message(_pending_message)
 		_pending_message = ""
 
 
-# ------------------------------------------------------------------ en ligne
+# ------------------------------------------------------------------ multijoueur
 
-func _open_online_menu() -> void:
+func _open_lobby_browser() -> void:
 	_title.visible = false
-	_online_menu = OnlineMenu.new()
-	add_child(_online_menu)
-	_online_menu.back_requested.connect(func():
-		_online_menu.queue_free()
-		_online_menu = null
+	_browser = LobbyBrowser.new()
+	add_child(_browser)
+	_browser.back_requested.connect(func() -> void:
+		_browser.queue_free()
+		_browser = null
 		_title.visible = true)
-	_online_menu.host_requested.connect(_host_online)
-	_online_menu.join_requested.connect(_join_online)
+	_browser.host_requested.connect(_host_online)
+	_browser.join_requested.connect(_join_online)
 
 
+## « Créer le lobby » : ce PC devient l'hôte, le monde se génère avec la graine choisie.
 func _host_online(opts: Dictionary) -> void:
 	var err := NetManager.host_lobby(opts)
 	if err != OK:
-		_online_menu.show_error("Impossible de créer le lobby (le port UDP %d est-il déjà utilisé ?)." % int(opts.get("port", NetManager.DEFAULT_PORT)))
+		_browser.show_error("Impossible de créer le lobby (aucun port UDP libre à partir de %d ?)." % int(opts.get("port", NetManager.DEFAULT_PORT)))
 		return
-	_online_menu.queue_free()
-	_online_menu = null
+	_browser.queue_free()
+	_browser = null
 	_start_game(false, {"online": true, "seed": int(opts.get("seed", 20260))})
 
 
-func _join_online(address: String, port: int, password: String) -> void:
-	_online_menu.set_busy(true, "Connexion à %s:%d ..." % [address, port])
-	var err := NetManager.join(address, port, password, NetManager.local_name, NetManager.local_kind)
-	if err != OK:
-		_online_menu.show_error("Adresse invalide ou connexion impossible.")
-		return
-	var res: Array = await NetManager.join_result
-	if _online_menu == null:
-		return
-	if not bool(res[0]):
-		_online_menu.show_error(String(res[1]))
-		return
-	var data: Dictionary = res[2]
-	_online_menu.queue_free()
-	_online_menu = null
-	_start_game(false, {"online": true, "seed": int(data["lobby"]["seed"]), "welcome": data})
+## Adresses à essayer, dans l'ordre. Même routeur que l'hôte (notre IP publique = la sienne) : l'adresse publique ne
+## « reboucle » généralement pas, on essaie donc d'abord l'adresse locale. Sinon, l'adresse publique d'abord.
+func _address_candidates(lobby: Dictionary) -> Array[String]:
+	var pub := String(lobby.get("address", ""))
+	var lan := String(lobby.get("lan", ""))
+	var out: Array[String] = []
+	if lan != "" and lan != pub and NetManager.nat.own_ip == pub:
+		out = [lan, pub]
+	elif lan != "" and lan != pub:
+		out = [pub, lan]
+	else:
+		out = [pub]
+	return out
 
 
-## Pause > Inviter : la partie en cours devient une session hébergée (même monde, même graine).
-func _host_in_game(opts: Dictionary) -> void:
-	if _world == null or _ui == null or NetManager.is_online():
-		return
-	SaveManager.save_game("auto", true)       # la sauvegarde est désactivée une fois en ligne : on fige la progression solo
-	opts["seed"] = GameState.world_seed
-	opts["host_kind"] = "Knight"              # le joueur local est déjà construit en chevalier
-	var err := NetManager.host_lobby(opts)
-	if err != OK:
-		_ui.invite_panel.show_error("Impossible d'ouvrir le port UDP %d (déjà utilisé ?)." % int(opts.get("port", NetManager.DEFAULT_PORT)))
-		return
-	NetManager.notify_world_ready()
-	_ui.invite_panel.refresh_view()
-	EventBus.notify.emit("Session « %s » ouverte ! Les autres joueurs peuvent vous rejoindre. [T] : chat. La sauvegarde est désactivée en ligne." % String(NetManager.lobby.get("name", "")), 7.0)
-
-
-## Pause > Rejoindre : on se connecte d'abord ; la partie solo n'est remplacée qu'en cas de succès.
-func _join_from_game(address: String, port: int, password: String, player_name: String, kind: String) -> void:
-	if _world == null or _ui == null or NetManager.is_online() or _joining:
-		return
-	_joining = true
-	_ui.join_panel.set_busy(true, "Connexion à %s:%d ..." % [address, port])
-	SaveManager.save_game("auto", true)       # progression solo conservée dans l'emplacement « auto » (Continuer)
-	var err := NetManager.join(address, port, password, player_name, kind)
-	if err != OK:
-		_joining = false
-		_ui.join_panel.show_error("Adresse invalide ou connexion impossible.")
-		return
-	var res: Array = await NetManager.join_result
-	_joining = false
-	if _ui == null or _world == null:
-		return
-	if not bool(res[0]):
-		_ui.join_panel.show_error(String(res[1]))
-		return
-	var data: Dictionary = res[2]
-	_ui.join_panel.close()
-	_teardown_game(false)                     # on garde la connexion : le monde est reconstruit avec la graine de l'hôte
-	await get_tree().process_frame            # l'ancien monde est réellement libéré avant d'en créer un autre
-	if not NetManager.is_online():
-		_pending_message = "Connexion perdue pendant le changement de partie."
-		_show_title()
-		return
-	_start_game(false, {"online": true, "seed": int(data["lobby"]["seed"]), "welcome": data})
+func _join_online(lobby: Dictionary, password: String) -> void:
+	var port := int(lobby["port"])
+	var tried: Array[String] = []
+	var last_reason := "Impossible de joindre l'hôte."
+	for address in _address_candidates(lobby):
+		tried.append("%s:%d" % [address, port])
+		_browser.set_busy(true, "Connexion à « %s » via %s:%d ..." % [lobby.get("name", "?"), address, port])
+		var err := NetManager.join(address, port, password, NetManager.local_name, NetManager.local_kind)
+		if err != OK:
+			last_reason = "Adresse invalide ou connexion impossible."
+			continue
+		var res: Array = await NetManager.join_result
+		if _browser == null:
+			return
+		if bool(res[0]):
+			var data: Dictionary = res[2]
+			_browser.queue_free()
+			_browser = null
+			_start_game(false, {"online": true, "seed": int(data["lobby"]["seed"]), "welcome": data})
+			return
+		last_reason = String(res[1])
+		if not (res[2] as Dictionary).get("unreachable", false):
+			break      # l'hôte a répondu et refusé (mot de passe, version, lobby plein) : inutile d'essayer une autre adresse
+	var text := "Connexion impossible (%s) : %s" % [", ".join(tried), last_reason]
+	if last_reason.begins_with("Impossible de joindre") or last_reason.begins_with("Délai"):
+		text += "\nLe routeur de l'hôte bloque probablement la connexion (UPnP désactivé / port UDP %d non redirigé / pare-feu)." % port
+	_browser.show_error(text)
 
 
 func _on_lobby_closed(reason: String) -> void:
-	if _joining:
-		# connexion coupée pendant « Rejoindre » : c'est un échec de connexion, la partie solo continue
+	if _browser != null:
+		# connexion coupée pendant « Rejoindre » depuis la liste : c'est un échec de connexion
 		NetManager.join_result.emit(false, reason, {})
 		return
 	_pending_message = reason
@@ -168,8 +148,6 @@ func _start_game(load_save: bool, opts: Dictionary = {}) -> void:
 	_ui.overlays.site_manager = _world.sites
 	_ui.overlays.respawn_requested.connect(_world.player.respawn)
 	_ui.quit_to_title_requested.connect(_back_to_title)
-	_ui.host_session_requested.connect(_host_in_game)
-	_ui.join_session_requested.connect(_join_from_game)
 
 	WorldClock.set_time(9.0, 1)
 	WorldClock.time_scale = 1.0
