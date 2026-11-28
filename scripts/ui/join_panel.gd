@@ -9,7 +9,6 @@ signal back_requested
 
 var _pseudo: LineEdit
 var _kind_opt: OptionButton
-var _master: LineEdit
 var _tabs: TabContainer
 var _tree: Tree
 var _pwd: LineEdit
@@ -68,23 +67,21 @@ func _ready() -> void:
 	_timer.wait_time = 10.0
 	_timer.timeout.connect(_on_timer)
 	add_child(_timer)
-	NetManager.lobby_client().list_received.connect(_on_list)
+	NetManager.lan().list_changed.connect(_render)
 
 
 func _build_list_tab() -> void:
 	var v := VBoxContainer.new()
-	v.name = "Sessions publiques"
+	v.name = "Sessions du réseau local"
 	v.add_theme_constant_override("separation", 6)
 	_tabs.add_child(v)
 
 	var m_row := HBoxContainer.new()
 	m_row.add_theme_constant_override("separation", 10)
 	v.add_child(m_row)
-	m_row.add_child(UIStyle.label("Serveur de sessions :", 15))
-	_master = LineEdit.new()
-	_master.placeholder_text = "http://adresse-du-serveur-maitre:8787"
-	_master.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	m_row.add_child(_master)
+	var lan_hint := UIStyle.label("Sessions publiques annoncées sur votre réseau local. Par Internet : onglet « Par adresse ».", 14, Color(0.75, 0.75, 0.75))
+	lan_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	m_row.add_child(lan_hint)
 	_refresh_btn = UIStyle.button("Actualiser", 110)
 	_refresh_btn.pressed.connect(refresh)
 	m_row.add_child(_refresh_btn)
@@ -120,13 +117,18 @@ func _build_list_tab() -> void:
 
 func _build_direct_tab() -> void:
 	var v := VBoxContainer.new()
-	v.name = "Connexion directe (privée)"
+	v.name = "Par adresse (Internet / privée)"
 	v.add_theme_constant_override("separation", 8)
 	_tabs.add_child(v)
 	_d_addr = LineEdit.new()
 	_d_addr.placeholder_text = "ex. 203.0.113.7:24565 ou mon-ami.exemple.org"
 	_d_addr.custom_minimum_size.x = 340
-	_row(v, "Adresse de l'hôte :", _d_addr)
+	var paste := UIStyle.button("Coller", 90)
+	paste.pressed.connect(func() -> void: _d_addr.text = DisplayServer.clipboard_get().strip_edges())
+	var addr_box := HBoxContainer.new()
+	addr_box.add_child(_d_addr)
+	addr_box.add_child(paste)
+	_row(v, "Adresse de l'hôte :", addr_box)
 	_d_port = SpinBox.new()
 	_d_port.min_value = 1024
 	_d_port.max_value = 65535
@@ -139,8 +141,8 @@ func _build_direct_tab() -> void:
 	_direct_btn = UIStyle.button("Se connecter", 220)
 	_direct_btn.pressed.connect(_direct)
 	v.add_child(_direct_btn)
-	var hint := UIStyle.label("Pour une session privée : votre ami vous donne son adresse (Pause > Inviter > état de la session) et le mot de passe. " +
-		"L'adresse peut s'écrire « ip:port ». Fonctionne aussi via un VPN (ZeroTier, Tailscale...).", 14, Color(0.75, 0.75, 0.75))
+	var hint := UIStyle.label("Pour jouer par Internet : votre ami ouvre une session (Pause > Inviter), copie son adresse « ip:port » et vous l'envoie, " +
+		"avec le mot de passe s'il y en a un. Collez-la ici. Fonctionne aussi via un VPN (ZeroTier, Tailscale...).", 14, Color(0.75, 0.75, 0.75))
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	hint.custom_minimum_size.x = 720
 	v.add_child(hint)
@@ -163,7 +165,6 @@ func _on_open() -> void:
 	for i in _kind_opt.item_count:
 		if String(_kind_opt.get_item_metadata(i)) == NetManager.local_kind:
 			_kind_opt.select(i)
-	_master.text = NetManager.master_url
 	_pwd.text = ""
 	_d_pwd.text = ""
 	_timer.start()
@@ -172,6 +173,7 @@ func _on_open() -> void:
 
 func _on_close() -> void:
 	_timer.stop()
+	NetManager.lan().stop_listen()
 
 
 func is_busy() -> bool:
@@ -180,7 +182,7 @@ func is_busy() -> bool:
 
 func _on_timer() -> void:
 	if is_open and _tabs.current_tab == 0 and not _busy:
-		refresh()
+		_render()
 
 
 # ------------------------------------------------------------------ liste
@@ -189,26 +191,32 @@ func _apply_identity() -> void:
 	NetManager.local_name = NetManager.sanitize_name(_pseudo.text)
 	_pseudo.text = NetManager.local_name
 	NetManager.local_kind = String(_kind_opt.get_item_metadata(_kind_opt.selected))
-	NetManager.master_url = LobbyClient.normalize_url(_master.text)
 	NetManager.save_config()
 
 
 func refresh() -> void:
 	_apply_identity()
 	_status.add_theme_color_override("font_color", Color(0.9, 0.9, 0.6))
-	_status.text = "Recherche des sessions..."
-	NetManager.lobby_client().fetch_list(NetManager.master_url)
+	_status.text = "Recherche des sessions du réseau local..."
+	NetManager.lan().stop_listen()
+	var err := NetManager.lan().start_listen()
+	if err != OK:
+		_status.add_theme_color_override("font_color", Color(1.0, 0.6, 0.4))
+		_status.text = "Écoute du réseau local impossible (port UDP %d occupé ?). Utilisez l'onglet « Par adresse »." % LanDiscovery.PORT
+		return
+	_render()
 
 
-func _on_list(ok: bool, lobbies: Array, error: String) -> void:
+func _render() -> void:
 	if not is_open:
 		return
+	var lobbies: Array = NetManager.lan().sessions()
+	var selected_addr := ""
+	var cur := _tree.get_selected()
+	if cur != null:
+		selected_addr = "%s:%d" % [(cur.get_metadata(0) as Dictionary)["address"], int((cur.get_metadata(0) as Dictionary)["port"])]
 	_tree.clear()
 	_join_btn.disabled = true
-	if not ok:
-		_status.add_theme_color_override("font_color", Color(1.0, 0.6, 0.4))
-		_status.text = "%s. Les sessions privées restent accessibles par « Connexion directe »." % error
-		return
 	var root := _tree.create_item()
 	for l in lobbies:
 		var it := _tree.create_item(root)
@@ -218,13 +226,16 @@ func _on_list(ok: bool, lobbies: Array, error: String) -> void:
 		it.set_text(3, "Oui" if bool(l.get("password", false)) else "Non")
 		it.set_text(4, String(l.get("version", "?")))
 		it.set_metadata(0, l)
+		if selected_addr == "%s:%d" % [l["address"], int(l["port"])]:
+			it.select(0)
+			_join_btn.disabled = _busy
 		if String(l.get("version", "")) != NetManager.GAME_VERSION:
 			it.set_custom_color(4, Color(1.0, 0.4, 0.3))
 		if int(l.get("players", 0)) >= int(l.get("max_players", 1)):
 			it.set_custom_color(2, Color(1.0, 0.4, 0.3))
 	_status.add_theme_color_override("font_color", Color(0.7, 0.95, 0.7))
 	if lobbies.is_empty():
-		_status.text = "Personne n'invite pour le moment."
+		_status.text = "Personne n'invite sur ce réseau pour le moment. Par Internet : onglet « Par adresse »."
 	else:
 		_status.text = "%d session(s) disponible(s)." % lobbies.size()
 

@@ -52,7 +52,8 @@ var _npc_t := 0.0
 var _world_t := 0.0
 var _ping_t := 0.0
 var _npcs: Dictionary = {}            # hash(npc_id) -> Npc hostile
-var _lobby_client: LobbyClient
+var _lobby_client: LobbyClient     # ancien annuaire HTTP (menu principal uniquement, plus utilisé par Inviter / Rejoindre)
+var _lan: LanDiscovery
 var _upnp: UPNP
 var _upnp_port := 0
 var _status_queue: Array[String] = []   # messages d'état (UPnP, serveur maître) en attente de l'affichage en jeu
@@ -68,6 +69,9 @@ func _ready() -> void:
 	_lobby_client = LobbyClient.new()
 	_lobby_client.name = "LobbyClient"
 	add_child(_lobby_client)
+	_lan = LanDiscovery.new()
+	_lan.name = "LanDiscovery"
+	add_child(_lan)
 	_lobby_client.registered.connect(func(ok: bool, err: String) -> void:
 		var t := "Session publiée dans la liste des sessions." if ok else "Publication impossible : " + err
 		master_status_text = t
@@ -96,6 +100,19 @@ func my_id() -> int:
 
 func lobby_client() -> LobbyClient:
 	return _lobby_client
+
+
+func lan() -> LanDiscovery:
+	return _lan
+
+
+## Contenu de l'annonce LAN d'une session publique.
+func _lan_info() -> Dictionary:
+	return {
+		"g": "medieval", "v": GAME_VERSION, "name": lobby.get("name", ""), "host": local_name,
+		"players": players.size(), "max": int(lobby.get("max_players", 8)), "pwd": bool(lobby.get("password", false)),
+		"port": int(lobby.get("port", DEFAULT_PORT)),
+	}
 
 
 func player_count() -> int:
@@ -164,11 +181,15 @@ func host_lobby(opts: Dictionary) -> Error:
 	master_status_text = ""
 	_start_upnp(port)
 	if bool(lobby["public"]):
-		master_url = LobbyClient.normalize_url(String(opts.get("master_url", master_url)))
-		_lobby_client.register(master_url, {
-			"name": lobby["name"], "host_name": local_name, "port": port, "players": 1,
-			"max_players": max_players, "version": GAME_VERSION, "password": lobby["password"], "seed": lobby["seed"],
-		}, func() -> int: return players.size())
+		# Publique = annoncée sur le réseau local, sans serveur. Hors LAN : on rejoint par adresse ip:port.
+		_lan.start_announce(Callable(self, "_lan_info"))
+		master_status_text = "Session visible dans la liste « Rejoindre » des joueurs du même réseau local."
+		if bool(opts.get("use_master", false)):      # annuaire HTTP facultatif (non utilisé par le menu pause)
+			master_url = LobbyClient.normalize_url(String(opts.get("master_url", master_url)))
+			_lobby_client.register(master_url, {
+				"name": lobby["name"], "host_name": local_name, "port": port, "players": 1,
+				"max_players": max_players, "version": GAME_VERSION, "password": lobby["password"], "seed": lobby["seed"],
+			}, func() -> int: return players.size())
 	save_config()
 	return OK
 
@@ -199,6 +220,7 @@ func close() -> void:
 	if mode == Mode.OFFLINE and _peer == null:
 		return
 	_lobby_client.unregister()
+	_lan.stop_announce()
 	_stop_upnp()
 	for id in remote.keys():
 		_remove_avatar(id)

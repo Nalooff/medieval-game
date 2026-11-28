@@ -15,8 +15,6 @@ var _name_edit: LineEdit
 var _vis: OptionButton
 var _pwd_row: HBoxContainer
 var _pwd: LineEdit
-var _master_row: HBoxContainer
-var _master: LineEdit
 var _max: SpinBox
 var _port: SpinBox
 var _error: Label
@@ -27,6 +25,7 @@ var _info_kind: Label
 var _info_players: Label
 var _info_addr: Label
 var _info_status: Label
+var _copy_btn: Button
 
 
 func _ready() -> void:
@@ -92,7 +91,7 @@ func _build_form() -> void:
 	_row(_form, "Nom de la session :", _name_edit)
 
 	_vis = OptionButton.new()
-	_vis.add_item("Publique : visible dans la liste « Rejoindre »")
+	_vis.add_item("Publique : visible dans la liste (réseau local)")
 	_vis.add_item("Privée : hors liste, mot de passe demandé")
 	_vis.item_selected.connect(_on_vis_changed)
 	_row(_form, "Visibilité :", _vis)
@@ -102,17 +101,15 @@ func _build_form() -> void:
 	_pwd.placeholder_text = "Mot de passe à donner à vos amis"
 	_pwd_row = _row(_form, "Mot de passe :", _pwd)
 
-	_master = LineEdit.new()
-	_master.placeholder_text = "http://adresse-du-serveur-maitre:8787"
-	_master_row = _row(_form, "Serveur de sessions :", _master)
-
 	_max = _spin(2, 16, 8)
 	_row(_form, "Joueurs maximum :", _max)
 	_port = _spin(1024, 65535, NetManager.DEFAULT_PORT)
 	_row(_form, "Port UDP :", _port)
 
-	_form.add_child(_hint("Votre PC héberge la partie (vous continuez à jouer) ; les autres se connectent directement à vous. " +
-		"Le jeu essaie d'ouvrir le port automatiquement (UPnP). Votre progression solo est sauvegardée avant l'ouverture."))
+	_form.add_child(_hint("Votre PC héberge la partie (vous continuez à jouer), sans serveur : les autres se connectent directement à vous. " +
+		"Publique : la session apparaît dans la liste « Rejoindre » des joueurs du même réseau local. Par Internet, envoyez votre adresse " +
+		"(donnée une fois la session ouverte) à vos amis. Le jeu essaie d'ouvrir le port automatiquement (UPnP). " +
+		"Votre progression solo est sauvegardée avant l'ouverture."))
 
 	_error = UIStyle.label("", 15, Color(1.0, 0.45, 0.35))
 	_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -137,6 +134,11 @@ func _build_info() -> void:
 	_info.add_child(_info_players)
 	_info_addr = _hint("")
 	_info.add_child(_info_addr)
+	_copy_btn = UIStyle.button("Copier l'adresse", 300)
+	_copy_btn.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(NetManager.share_address())
+		EventBus.notify.emit("Adresse copiée : envoyez-la à vos amis.", 3.0))
+	_info.add_child(_copy_btn)
 	_info_status = _hint("")
 	_info.add_child(_info_status)
 	var cont := UIStyle.button("Continuer la partie", 300)
@@ -166,7 +168,6 @@ func refresh_view() -> void:
 	_pseudo.text = NetManager.local_name
 	if _name_edit.text.strip_edges() == "":
 		_name_edit.text = "Partie de %s" % NetManager.local_name
-	_master.text = NetManager.master_url
 
 
 func show_error(text: String) -> void:
@@ -176,18 +177,18 @@ func show_error(text: String) -> void:
 
 func _on_vis_changed(idx: int) -> void:
 	_pwd_row.visible = idx == 1
-	_master_row.visible = idx == 0
 
 
 func _update_info() -> void:
 	var l: Dictionary = NetManager.lobby
 	_info_title.text = "« %s »" % String(l.get("name", ""))
 	if bool(l.get("public", false)):
-		_info_kind.text = "Session publique : elle apparaît dans la liste « Rejoindre » des autres joueurs."
+		_info_kind.text = "Session publique : visible dans la liste « Rejoindre » du réseau local. Par Internet, envoyez l'adresse ci-dessous."
 	else:
-		_info_kind.text = "Session privée : hors liste. Donnez l'adresse et le mot de passe à vos amis (Rejoindre > Connexion directe)."
+		_info_kind.text = "Session privée : hors liste. Envoyez l'adresse et le mot de passe à vos amis (Rejoindre > Connexion directe)."
 	_info_players.text = "Joueurs : %d / %d" % [NetManager.player_count(), int(l.get("max_players", 0))]
 	var addr := NetManager.share_address()
+	_copy_btn.visible = addr != ""
 	if addr != "":
 		_info_addr.text = "Adresse à partager : %s" % addr
 	else:
@@ -197,6 +198,8 @@ func _update_info() -> void:
 		lines.append(NetManager.upnp_status_text)
 	if bool(l.get("public", false)) and NetManager.master_status_text != "":
 		lines.append(NetManager.master_status_text)
+	if addr == "":
+		lines.append("Sans UPnP, votre IP publique n'est pas détectable ici : cherchez « mon IP » sur Internet et redirigez le port UDP %d sur votre box." % int(l.get("port", NetManager.DEFAULT_PORT)))
 	_info_status.text = "\n".join(lines)
 
 
@@ -218,12 +221,7 @@ func _confirm() -> void:
 		show_error("Une session privée demande un mot de passe.")
 		_pwd.grab_focus()
 		return
-	if is_public and LobbyClient.normalize_url(_master.text) == "":
-		show_error("Indiquez l'adresse du serveur de sessions, ou choisissez « Privée ».")
-		return
 	NetManager.local_name = NetManager.sanitize_name(_pseudo.text)
-	if is_public:
-		NetManager.master_url = LobbyClient.normalize_url(_master.text)
 	NetManager.save_config()
 	var nm := _name_edit.text.strip_edges()
 	if nm == "":
@@ -236,7 +234,6 @@ func _confirm() -> void:
 		"max_players": int(_max.value),
 		"port": int(_port.value),
 		"public": is_public,
-		"master_url": NetManager.master_url,
 		"host_name": NetManager.local_name,
 	})
 
