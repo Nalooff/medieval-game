@@ -100,6 +100,6 @@ func _on_packet(ip: String, text: String) -> bool:
 		"seen": Time.get_ticks_msec() / 1000.0,
 	}
 	var is_new := not _found.has(key)
-	var changed := is_new or int(_found[key]["players"]) != entry["players"] or String(_found[key]["name"]) != entry["name"]
+	var changed: bool = is_new or int(_found[key]["players"]) != int(entry["players"]) or String(_found[key]["name"]) != String(entry["name"])
 	_found[key] = entry
 	return changed
