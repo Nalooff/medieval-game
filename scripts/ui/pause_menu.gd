@@ -3,9 +3,16 @@ extends UIPanel
 ## Menu pause : reprendre, sauvegarder, charger, options graphiques/audio, quitter.
 
 signal quit_to_title_requested
+signal invite_requested
+signal join_requested
 
 var _options_box: VBoxContainer
 var _quality: OptionButton
+var _save_btn: Button
+var _load_btn: Button
+var _invite_btn: Button
+var _join_btn: Button
+var _title_btn: Button
 
 
 func _ready() -> void:
@@ -18,16 +25,20 @@ func _ready() -> void:
 	var resume := UIStyle.button("Reprendre", 300)
 	resume.pressed.connect(close)
 	root.add_child(resume)
-	var save := UIStyle.button("Sauvegarder  (F5)", 300)
-	save.disabled = NetManager.is_online()
-	save.pressed.connect(func(): SaveManager.save_game("manual"))
-	root.add_child(save)
-	var load_btn := UIStyle.button("Charger la dernière sauvegarde  (F9)", 300)
-	load_btn.disabled = NetManager.is_online()
-	load_btn.pressed.connect(func():
+	_save_btn = UIStyle.button("Sauvegarder  (F5)", 300)
+	_save_btn.pressed.connect(func(): SaveManager.save_game("manual"))
+	root.add_child(_save_btn)
+	_load_btn = UIStyle.button("Charger la dernière sauvegarde  (F9)", 300)
+	_load_btn.pressed.connect(func():
 		close()
 		SaveManager.load_latest())
-	root.add_child(load_btn)
+	root.add_child(_load_btn)
+	_invite_btn = UIStyle.button("Inviter des joueurs", 300)
+	_invite_btn.pressed.connect(func(): invite_requested.emit())
+	root.add_child(_invite_btn)
+	_join_btn = UIStyle.button("Rejoindre une partie", 300)
+	_join_btn.pressed.connect(func(): join_requested.emit())
+	root.add_child(_join_btn)
 	var opt := UIStyle.button("Options", 300)
 	opt.pressed.connect(func(): _options_box.visible = not _options_box.visible)
 	root.add_child(opt)
@@ -37,14 +48,34 @@ func _ready() -> void:
 	root.add_child(_options_box)
 	_build_options()
 
-	var title := UIStyle.button("Quitter le lobby" if NetManager.is_online() else "Quitter vers le menu principal", 300)
-	title.pressed.connect(func():
+	_title_btn = UIStyle.button("Quitter vers le menu principal", 300)
+	_title_btn.pressed.connect(func():
 		close()
 		quit_to_title_requested.emit())
-	root.add_child(title)
+	root.add_child(_title_btn)
 	var quit := UIStyle.button("Quitter le jeu", 300)
 	quit.pressed.connect(func(): get_tree().quit())
 	root.add_child(quit)
+	_refresh_online_buttons()
+
+
+func _on_open() -> void:
+	_refresh_online_buttons()
+
+
+## L'état en ligne peut changer pendant la partie (Inviter / fermer la session) : on rafraîchit à chaque ouverture.
+func _refresh_online_buttons() -> void:
+	var online := NetManager.is_online()
+	_save_btn.disabled = online
+	_load_btn.disabled = online
+	if NetManager.is_host():
+		_invite_btn.text = "Session ouverte : %s  (%d)" % [String(NetManager.lobby.get("name", "")), NetManager.player_count()]
+	else:
+		_invite_btn.text = "Inviter des joueurs"
+	_invite_btn.disabled = NetManager.is_client()
+	_join_btn.disabled = online
+	_join_btn.tooltip_text = "Quittez d'abord la session en cours." if online else ""
+	_title_btn.text = "Quitter le lobby" if online else "Quitter vers le menu principal"
 
 
 func _build_options() -> void:
