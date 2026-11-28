@@ -37,6 +37,8 @@ var remote: Dictionary = {}           # id -> RemotePlayer
 var joined := false                   # client : bienvenue reçue
 var world_ready := false              # le monde local est construit et en jeu
 var upnp_external_ip := ""
+var upnp_status_text := ""            # dernier message UPnP (affiché dans le menu « Inviter »)
+var master_status_text := ""          # dernier message du serveur maître (idem)
 
 var _peer: ENetMultiplayerPeer
 var _password := ""
@@ -67,7 +69,8 @@ func _ready() -> void:
 	_lobby_client.name = "LobbyClient"
 	add_child(_lobby_client)
 	_lobby_client.registered.connect(func(ok: bool, err: String) -> void:
-		var t := "Lobby publié sur le serveur maître." if ok else "Publication impossible : " + err
+		var t := "Session publiée dans la liste des sessions." if ok else "Publication impossible : " + err
+		master_status_text = t
 		master_status.emit(ok, t)
 		_post_status(t))
 	load_config()
@@ -97,6 +100,13 @@ func lobby_client() -> LobbyClient:
 
 func player_count() -> int:
 	return players.size()
+
+
+## Adresse « ip:port » à donner aux amis (hôte), "" si l'IP publique n'est pas connue (UPnP indisponible).
+func share_address() -> String:
+	if not is_host() or upnp_external_ip == "":
+		return ""
+	return "%s:%d" % [upnp_external_ip, int(lobby.get("port", DEFAULT_PORT))]
 
 
 func load_config() -> void:
@@ -150,6 +160,8 @@ func host_lobby(opts: Dictionary) -> Error:
 	players = {1: {"name": local_name, "kind": local_kind, "ready": false, "ping": 0}}
 	joined = true
 	world_ready = false
+	upnp_status_text = ""
+	master_status_text = ""
 	_start_upnp(port)
 	if bool(lobby["public"]):
 		master_url = LobbyClient.normalize_url(String(opts.get("master_url", master_url)))
@@ -201,7 +213,8 @@ func close() -> void:
 	joined = false
 	world_ready = false
 	_states.clear()
-	_npcs.clear()
+	# _npcs n'est PAS vidé : on peut fermer une session en restant dans le monde, les bandits
+	# restent enregistrés pour une éventuelle réouverture (Npc._exit_tree les retire à la sortie).
 	_pending_hello.clear()
 	_status_queue.clear()
 	players_changed.emit()
@@ -254,6 +267,7 @@ func _upnp_done(u: UPNP, ok: bool, text: String) -> void:
 	_upnp = u
 	if ok and u != null:
 		upnp_external_ip = u.query_external_address()
+	upnp_status_text = text
 	upnp_status.emit(ok, text)
 	_post_status(text)
 
@@ -346,6 +360,7 @@ func _rpc_hello(player_name: String, kind: String, version: String, protocol: in
 		weather = wm.state
 	rpc_id(id, "_rpc_welcome", {
 		"lobby": lobby, "players": players, "your_name": nm, "hour": hour, "day": day, "weather": weather,
+		"dead_npcs": GameState.dead_npcs.keys(),     # bandits déjà tués par l'hôte (partie commencée en solo)
 	})
 	rpc("_rpc_player_added", id, players[id])
 	_broadcast_chat("", "%s a rejoint la partie." % nm, true)

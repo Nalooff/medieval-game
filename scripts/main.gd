@@ -10,6 +10,7 @@ var _ui: UIRoot
 var _online_menu: OnlineMenu
 var _pending_message := ""
 var _aborted := false
+var _joining := false
 
 
 func _ready() -> void:
@@ -71,7 +72,57 @@ func _join_online(address: String, port: int, password: String) -> void:
 	_start_game(false, {"online": true, "seed": int(data["lobby"]["seed"]), "welcome": data})
 
 
+## Pause > Inviter : la partie en cours devient une session hébergée (même monde, même graine).
+func _host_in_game(opts: Dictionary) -> void:
+	if _world == null or _ui == null or NetManager.is_online():
+		return
+	SaveManager.save_game("auto", true)       # la sauvegarde est désactivée une fois en ligne : on fige la progression solo
+	opts["seed"] = GameState.world_seed
+	opts["host_kind"] = "Knight"              # le joueur local est déjà construit en chevalier
+	var err := NetManager.host_lobby(opts)
+	if err != OK:
+		_ui.invite_panel.show_error("Impossible d'ouvrir le port UDP %d (déjà utilisé ?)." % int(opts.get("port", NetManager.DEFAULT_PORT)))
+		return
+	NetManager.notify_world_ready()
+	_ui.invite_panel.refresh_view()
+	EventBus.notify.emit("Session « %s » ouverte ! Les autres joueurs peuvent vous rejoindre. [T] : chat. La sauvegarde est désactivée en ligne." % String(NetManager.lobby.get("name", "")), 7.0)
+
+
+## Pause > Rejoindre : on se connecte d'abord ; la partie solo n'est remplacée qu'en cas de succès.
+func _join_from_game(address: String, port: int, password: String, player_name: String, kind: String) -> void:
+	if _world == null or _ui == null or NetManager.is_online() or _joining:
+		return
+	_joining = true
+	_ui.join_panel.set_busy(true, "Connexion à %s:%d ..." % [address, port])
+	SaveManager.save_game("auto", true)       # progression solo conservée dans l'emplacement « auto » (Continuer)
+	var err := NetManager.join(address, port, password, player_name, kind)
+	if err != OK:
+		_joining = false
+		_ui.join_panel.show_error("Adresse invalide ou connexion impossible.")
+		return
+	var res: Array = await NetManager.join_result
+	_joining = false
+	if _ui == null or _world == null:
+		return
+	if not bool(res[0]):
+		_ui.join_panel.show_error(String(res[1]))
+		return
+	var data: Dictionary = res[2]
+	_ui.join_panel.close()
+	_teardown_game(false)                     # on garde la connexion : le monde est reconstruit avec la graine de l'hôte
+	await get_tree().process_frame            # l'ancien monde est réellement libéré avant d'en créer un autre
+	if not NetManager.is_online():
+		_pending_message = "Connexion perdue pendant le changement de partie."
+		_show_title()
+		return
+	_start_game(false, {"online": true, "seed": int(data["lobby"]["seed"]), "welcome": data})
+
+
 func _on_lobby_closed(reason: String) -> void:
+	if _joining:
+		# connexion coupée pendant « Rejoindre » : c'est un échec de connexion, la partie solo continue
+		NetManager.join_result.emit(false, reason, {})
+		return
 	_pending_message = reason
 	if _world != null or _loading != null:
 		_back_to_title()
@@ -94,6 +145,9 @@ func _start_game(load_save: bool, opts: Dictionary = {}) -> void:
 		save_data = SaveManager.read_save(SaveManager.latest_slot())
 		world_seed = int(save_data.get("seed", world_seed))
 	GameState.new_game(world_seed)
+	if online and not load_save:
+		for dead_id in (opts.get("welcome", {}) as Dictionary).get("dead_npcs", []):
+			GameState.dead_npcs[String(dead_id)] = true      # même état des bandits que chez l'hôte
 
 	_world = World.new()
 	add_child(_world)
@@ -114,6 +168,8 @@ func _start_game(load_save: bool, opts: Dictionary = {}) -> void:
 	_ui.overlays.site_manager = _world.sites
 	_ui.overlays.respawn_requested.connect(_world.player.respawn)
 	_ui.quit_to_title_requested.connect(_back_to_title)
+	_ui.host_session_requested.connect(_host_in_game)
+	_ui.join_session_requested.connect(_join_from_game)
 
 	WorldClock.set_time(9.0, 1)
 	WorldClock.time_scale = 1.0
@@ -141,8 +197,16 @@ func _start_game(load_save: bool, opts: Dictionary = {}) -> void:
 
 
 func _back_to_title() -> void:
+	_teardown_game(true)
+	# La pile d'UI est réinitialisée par GameState.new_game() au prochain démarrage
+	_show_title()
+
+
+## Détruit le monde et l'UI. `close_net` = false pour enchaîner sur une autre session sans couper la connexion.
+func _teardown_game(close_net: bool) -> void:
 	_aborted = true
-	NetManager.close()
+	if close_net:
+		NetManager.close()
 	GameState.in_game = false
 	WorldClock.running = false
 	WeatherManager.enabled = false
@@ -160,5 +224,3 @@ func _back_to_title() -> void:
 	GameState.horse = null
 	GameState.terrain = null
 	GameState.world = null
-	# La pile d'UI est réinitialisée par GameState.new_game() au prochain démarrage
-	_show_title()
