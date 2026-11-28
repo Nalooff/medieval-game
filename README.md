@@ -129,14 +129,15 @@ Menu principal -> **Jouer en ligne** : liste des lobbys, création d'un lobby (l
 - Test sans interface : `tools/net_test.tscn` (hôte + clients, mot de passe, chat, serveur maître).
 
 ### Inviter / Rejoindre depuis le menu pause (ajout)
-En pleine partie, **Échap** -> deux boutons :
+Aucun serveur tiers ni Python : l'hôte est le PC du joueur qui invite (Godot seul). En pleine partie, **Échap** -> deux boutons :
 - **Inviter des joueurs** : la partie en cours devient une session hébergée par votre PC (même monde). On choisit le **nom de la session** et la visibilité :
-  - **Publique** : la session apparaît dans la liste « Rejoindre » des autres joueurs (nécessite le serveur de sessions, voir `server/README.md`) ;
-  - **Privée** : hors liste, protégée par un **mot de passe** ; l'ami se connecte par adresse directe (Rejoindre > Connexion directe, `ip:port` accepté).
-  Une fois la session ouverte, le même bouton affiche son état (joueurs, adresse à partager) et permet de la **fermer** (la partie continue en solo).
-- **Rejoindre une partie** : liste des sessions publiques (rafraîchie toutes les 10 s) + connexion directe pour les sessions privées. La connexion est tentée **avant** de quitter la partie solo : en cas d'échec (mot de passe, hôte injoignable) on reste dans son monde. La progression solo est mise dans l'emplacement de sauvegarde « auto » avant de rejoindre ou d'inviter (bouton Continuer).
-- Code : `scripts/ui/invite_panel.gd`, `scripts/ui/join_panel.gd`, branchement dans `pause_menu.gd`, `ui_root.gd` et `main.gd` (`_host_in_game`, `_join_from_game`). Les bandits déjà tués par l'hôte sont transmis aux joueurs qui le rejoignent.
-- Limites : même fonctionnement réseau qu'avant (ENet/UDP, l'hôte est le pair 1, pas de relais) ; la liste publique demande un serveur de sessions joignable ; la sauvegarde reste désactivée tant qu'on est en ligne. Non testé dans Godot.
+  - **Publique** : annoncée par diffusion UDP (port 24566) dans la liste « Rejoindre » des joueurs du **même réseau local** ;
+  - **Privée** : hors liste, protégée par un **mot de passe**.
+  Une fois ouverte, le même bouton affiche l'état (joueurs, adresse **ip:port** avec bouton « Copier l'adresse ») et permet de **fermer** la session (la partie continue en solo).
+- **Rejoindre une partie** : onglet « Sessions du réseau local » (liste en direct) et onglet « Par adresse » (coller l'adresse reçue ; `ip:port` accepté, mot de passe si besoin). La connexion est tentée **avant** de quitter la partie solo : en cas d'échec on reste dans son monde. La progression solo est mise dans l'emplacement « auto » avant d'inviter / rejoindre.
+- **Par Internet** : sans point de rendez-vous, aucune liste ne peut traverser Internet ; l'hôte envoie son adresse `ip:port` à ses amis. Le port UDP (24565 par défaut) doit être joignable : le jeu tente l'UPnP, sinon redirection de port sur la box ou VPN (ZeroTier, Tailscale...).
+- Code : `scripts/net/lan_discovery.gd`, `scripts/ui/invite_panel.gd`, `scripts/ui/join_panel.gd`, branchement dans `pause_menu.gd`, `ui_root.gd`, `main.gd` (`_host_in_game`, `_join_from_game`). Les bandits déjà tués par l'hôte sont transmis aux joueurs qui le rejoignent.
+- Limites : ENet/UDP, hôte = pair 1, pas de relais (CGNAT sans UPnP : VPN) ; sauvegarde désactivée en ligne. Non testé dans Godot. L'ancien annuaire `server/master_server.py` n'est plus utilisé par ces boutons.
 
 ## Mode histoire : « Le Corbeau d'Aldermere » (ajout)
 15 quêtes (3 à l'origine + 12 nouvelles), des dialogues qui évoluent avec l'histoire, des objets à ramasser dans le monde, un choix moral avec deux fins.
